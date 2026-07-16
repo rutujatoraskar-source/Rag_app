@@ -2,14 +2,27 @@ import streamlit as st
 import os
 import json
 import time
+from dotenv import load_dotenv
+from utils.tracing import create_traced_prompt
+from utils.tracing import generate_answer
 
+load_dotenv()
+
+os.environ["LANGCHAIN_TRACING_V2"] = "true"
+os.environ["LANGCHAIN_PROJECT"] = "Marathi-RAG"
 
 from utils.embedding import get_embedding_model
 from utils.vectorstore import load_vectorstore
 from utils.llm import get_llm
 from utils.prompt import create_prompt
 
-
+from utils.tracing import (
+    retrieve_documents,
+    build_context,
+    build_history,
+    create_traced_prompt,
+    generate_answer
+)
 
 # ---------------------------
 # Page Config
@@ -22,29 +35,24 @@ st.set_page_config(
 )
 
 
-
 # ---------------------------
 # CSS
 # ---------------------------
 
 st.markdown(
-"""
+    """
 <style>
-
 .main{
-background:#0E1117;
+    background:#0E1117;
 }
 
 .stChatMessage{
-border-radius:15px;
+    border-radius:15px;
 }
-
 </style>
-
 """,
-unsafe_allow_html=True
+    unsafe_allow_html=True
 )
-
 
 
 # ---------------------------
@@ -52,15 +60,10 @@ unsafe_allow_html=True
 # ---------------------------
 
 if "messages" not in st.session_state:
-
-    st.session_state.messages=[]
-
-
+    st.session_state.messages = []
 
 if "sources" not in st.session_state:
-
-    st.session_state.sources=[]
-
+    st.session_state.sources = []
 
 
 # ---------------------------
@@ -70,32 +73,26 @@ if "sources" not in st.session_state:
 @st.cache_resource
 def load_system():
 
+    embedding = get_embedding_model()
 
-    embedding=get_embedding_model()
-
-
-    db=load_vectorstore(
+    db = load_vectorstore(
         embedding
     )
 
-
-    retriever=db.as_retriever(
+    retriever = db.as_retriever(
         search_type="mmr",
         search_kwargs={
-            "k":5
+            "k": 4,
+            "fetch_k": 10
         }
     )
 
+    llm = get_llm()
 
-    llm=get_llm()
-
-
-    return retriever,llm,db
+    return retriever, llm, db
 
 
-
-retriever,llm,db=load_system()
-
+retriever, llm, db = load_system()
 
 
 # ---------------------------
@@ -110,74 +107,89 @@ with st.sidebar:
 
     st.subheader("Database")
 
-    st.metric("Chunks", db._collection.count())
-    st.metric("Embedding", "MiniLM")
-    st.metric("LLM", "Ollama")
+    st.metric(
+        "Chunks",
+        db._collection.count()
+    )
+
+    st.metric(
+        "Embedding",
+        "bge-m3:latest"
+    )
+
+    st.metric(
+        "LLM",
+        "Ollama"
+    )
+
 
     st.divider()
 
     st.subheader("Loaded Documents")
 
+
     DOCUMENTS_PATH = r"D:\RAG_g\RAG_g\documents"
+
 
     if os.path.exists(DOCUMENTS_PATH):
 
-        pdf_files = [
-            file for file in os.listdir(DOCUMENTS_PATH)
-            if file.lower().endswith(".pdf")
+        files = [
+            file
+            for file in os.listdir(DOCUMENTS_PATH)
+            if file.lower().endswith(".json")
+            or file.lower().endswith(".pdf")
         ]
 
-        if pdf_files:
 
-            st.success(f"{len(pdf_files)} PDF(s) Found")
+        if files:
 
-            for pdf in pdf_files:
-                st.write(f"📄 {pdf}")
+            st.success(
+                f"{len(files)} Document(s) Found"
+            )
+
+            for file in files:
+                st.write(
+                    f"📄 {file}"
+                )
 
         else:
-            st.warning("No PDF files found.")
+
+            st.warning(
+                "No documents found."
+            )
 
     else:
-        st.error("Documents folder not found.")
+
+        st.error(
+            "Documents folder not found."
+        )
+
 
     st.divider()
 
+
     if st.button("🗑 Clear Chat"):
+
         st.session_state.messages = []
+
         st.rerun()
 
-    if st.button("📥 Export Chat"):
-
-        data = json.dumps(
-            st.session_state.messages,
-            indent=4
-        )
-
-        st.download_button(
-            "Download JSON",
-            data,
-            "chat.json",
-            mime="application/json"
-        )
 
 
 # ---------------------------
 # Header
 # ---------------------------
 
-
 st.title(
-    "🤖 Local RAG AI Assistant"
+    "🤖 Local Marathi RAG Assistant"
 )
 
-
 st.caption(
-"""
+    """
 Ask questions from your documents.
 Powered by ChromaDB + Ollama
 """
 )
-
 
 
 # ---------------------------
@@ -186,24 +198,19 @@ Powered by ChromaDB + Ollama
 
 for msg in st.session_state.messages:
 
-
-    with st.chat_message(
-        msg["role"]
-    ):
+    with st.chat_message(msg["role"]):
 
         st.markdown(
             msg["content"]
         )
 
 
-
 # ---------------------------
 # Chat Input
 # ---------------------------
 
-
-question=st.chat_input(
-    "Ask your document..."
+question = st.chat_input(
+    "तुमचा प्रश्न विचारा..."
 )
 
 
@@ -219,123 +226,200 @@ if question:
     )
 
 
-    with st.chat_message(
-        "user"
-    ):
+    with st.chat_message("user"):
 
         st.markdown(question)
 
 
 
-    # Retrieve
+    # ---------------------------
+    # Query Processing
+    # ---------------------------
 
-    docs=retriever.invoke(
-        question
+
+    query = question.strip()
+
+
+    if not query.startswith("query:"):
+
+        query = "query: " + query
+
+
+
+    # ---------------------------
+    # Retrieval
+    # ---------------------------
+
+
+    headline_queries = [
+
+        "आजच्या ठळक बातम्या",
+        "मुख्य बातम्या",
+        "आजच्या बातम्या",
+        "वृत्तपत्राचा सारांश"
+
+    ]
+
+
+    is_headline_query = any(
+
+        q in question
+
+        for q in headline_queries
+
     )
 
 
 
-    context=""
+    if is_headline_query:
 
 
-    for doc in docs:
+        docs = db.similarity_search(
 
-        context += (
-            doc.page_content
-            +
-            "\n\n"
+            "आजच्या मुख्य बातम्या",
+
+            k=5
+
+        )
+
+
+    else:
+
+
+       docs = retrieve_documents(
+            retriever,
+            query
         )
 
 
 
-    history=""
+
+    print("\nQUESTION:")
+    print(question)
 
 
-    for m in st.session_state.messages:
 
-        history+=(
-            m["role"]
-            +
-            ": "
-            +
-            m["content"]
-            +
-            "\n"
+    print("\nRETRIEVED DOCUMENTS:")
+
+
+    for i,doc in enumerate(docs,1):
+
+        print(
+
+            i,
+
+            doc.metadata.get("page")
+
         )
 
 
 
-    prompt=create_prompt(
-        context,
-        history,
-        question
-    )
+    # ---------------------------
+    # Build Context
+    # ---------------------------
+
+
+    context = build_context(docs)
+
+
+  
+
+
+    # ---------------------------
+    # History
+    # ---------------------------
+
+
+    history = build_history(
+    st.session_state.messages
+)
 
 
 
-    with st.chat_message(
-        "assistant"
-    ):
+    # ---------------------------
+    # Prompt
+    # ---------------------------
 
 
-        placeholder=st.empty()
+    prompt = create_traced_prompt(
+            context,
+            history,
+            question
+        )
+    # ---------------------------
+    # Generate Answer
+    # ---------------------------
 
 
-        response=""
+    with st.chat_message("assistant"):
 
 
-        result=llm.invoke(
+        placeholder = st.empty()
+
+
+        result = generate_answer(
+            llm,
             prompt
         )
 
 
-        answer=result.content
+        answer = result.content
 
 
+        response = ""
 
-        # typing effect
 
         for word in answer.split():
 
-            response += word+" "
+            response += word + " "
 
-            placeholder.markdown(
-                response
-            )
+            placeholder.markdown(response)
 
-            time.sleep(
-                0.03
-            )
+            time.sleep(0.02)
 
+
+
+    # ---------------------------
+    # Save Answer
+    # ---------------------------
 
 
     st.session_state.messages.append(
+
         {
             "role":"assistant",
             "content":answer
         }
+
     )
 
 
 
+    # ---------------------------
     # Sources
-
-    with st.expander(
-        "📚 Sources"
-    ):
+    # ---------------------------
 
 
-        for i,doc in enumerate(
-            docs,
-            1
-        ):
+    with st.expander("📚 Sources"):
 
-            st.write(
+
+        for i,doc in enumerate(docs,1):
+
+
+            st.markdown(
+
                 f"""
-Source {i}
+### Source {i}
 
-{doc.metadata}
+**File:** {doc.metadata.get('source')}
 
-{doc.page_content[:300]}
+**Page:** {doc.metadata.get('page')}
+
+
+**Preview:**
+
+{doc.page_content[:500]}...
+
 """
+
             )

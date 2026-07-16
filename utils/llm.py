@@ -5,10 +5,12 @@ def get_llm():
 
     return ChatOllama(
 
-        model="qwen2.5:1.5b",
+        model="qwen2.5:3b-instruct",
 
         temperature=0.2,
 
-        streaming=True
+        streaming=True,
+
+        num_ctx=4096
 
     )
